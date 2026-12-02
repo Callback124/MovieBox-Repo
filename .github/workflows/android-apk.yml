@@ -401,6 +401,32 @@ jobs:
           print(f'Enabled decoder fallback and unrestricted video sizes in {patched} Android player source file(s)')
           PY
 
+      - name: Pin Google AndroidX Media3 ExoPlayer stable 1.11.1
+        run: |
+          cat >> android/build.gradle.kts <<'EOF'
+
+          // Keep every Media3 module on Google's latest stable ExoPlayer release.
+          allprojects {
+              configurations.configureEach {
+                  resolutionStrategy.eachDependency {
+                      if (requested.group == "androidx.media3") {
+                          useVersion("1.11.1")
+                          because("MovieFox uses the latest stable Google AndroidX Media3 ExoPlayer")
+                      }
+                  }
+              }
+          }
+          EOF
+          cat >> android/app/build.gradle.kts <<'EOF'
+
+          dependencies {
+              implementation("androidx.media3:media3-exoplayer:1.11.1")
+              implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
+              implementation("androidx.media3:media3-exoplayer-dash:1.11.1")
+          }
+          EOF
+          ./gradlew -p android :app:dependencyInsight --dependency androidx.media3:media3-exoplayer --configuration releaseRuntimeClasspath
+
       - name: Disable broken transitive Android lint task
         run: |
           cat >> android/build.gradle.kts <<'EOF'
