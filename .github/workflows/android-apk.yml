@@ -467,9 +467,8 @@ jobs:
                   continue
               for gradle_file in list(android_dir.glob('build.gradle')) + list(android_dir.glob('build.gradle.kts')):
                   source = gradle_file.read_text()
-                  # Handle numeric values and Flutter's compileSdkVersion variable.
-                  pattern = r'(compileSdkVersion|compileSdk)\s*(?:=\s*)?(?:flutter\.compileSdkVersion|[0-9]+)'
-                  updated, count = re.subn(pattern, lambda m: m.group(1) + ' ' + ('36'), source)
+                  pattern = r'(compileSdkVersion|compileSdk)(\s*=\s*|\s+)(?:flutter\.compileSdkVersion|[0-9]+)'
+                  updated, count = re.subn(pattern, lambda m: m.group(1) + m.group(2) + '36', source)
                   if count:
                       gradle_file.write_text(updated)
                       changed.append(f'{package.name}/{gradle_file.name}')
