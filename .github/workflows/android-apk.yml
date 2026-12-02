@@ -449,7 +449,7 @@ jobs:
           EOF
           ./android/gradlew -p android :app:dependencyInsight --dependency androidx.media3:media3-exoplayer --configuration releaseRuntimeClasspath
 
-      - name: Raise Android plugin compile SDK where explicitly pinned
+      - name: Raise Android plugin compile SDK 34 declarations to API 36
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -463,8 +463,8 @@ jobs:
                   continue
               for gradle_file in list(android_dir.glob('build.gradle')) + list(android_dir.glob('build.gradle.kts')):
                   source = gradle_file.read_text()
-                  updated = re.sub(r'compileSdkVersion\\s+34\\b', 'compileSdkVersion 36', source)
-                  updated = re.sub(r'compileSdk\\s*=\\s*34\\b', 'compileSdk = 36', updated)
+                  updated = re.sub(r'compileSdkVersion\s+34\b', 'compileSdkVersion 36', source)
+                  updated = re.sub(r'compileSdk\s*=\s*34\b', 'compileSdk = 36', updated)
                   if updated != source:
                       gradle_file.write_text(updated)
                       changed.append(f'{package.name}/{gradle_file.name}')
