@@ -338,12 +338,12 @@ jobs:
           content = path.read_text()
           item = '        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>'
           for style in ('LaunchTheme', 'NormalTheme'):
-              pattern = rf'(<style name="{style}"[^>]*>)(.*?)(</style>)'
+              pattern = rf'<style name="{style}"[^>]*>(.*?)</style>'
               match = re.search(pattern, content, re.S)
               if not match:
                   raise SystemExit(f'Missing {style} in styles.xml')
-              if 'windowLayoutInDisplayCutoutMode' not in match.group(2):
-                  content = content[:match.start()] + match.group(1) + match.group(2) + '\n' + item + '\n' + match.group(3) + content[match.end():]
+              if 'windowLayoutInDisplayCutoutMode' not in match.group(1):
+                  content = content[:match.start(1)] + match.group(1) + '\n' + item + '\n' + content[match.end(1):]
           path.write_text(content)
           print('Enabled short-edge display cutout layout for fullscreen playback')
           PY
@@ -448,6 +448,34 @@ jobs:
           }
           EOF
           ./android/gradlew -p android :app:dependencyInsight --dependency androidx.media3:media3-exoplayer --configuration releaseRuntimeClasspath
+
+      - name: Raise Android plugin compile SDK for Media3 1.11.1
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          root = Path.home() / '.pub-cache' / 'hosted' / 'pub.dev'
+          changed = []
+          for package in root.glob('*'):
+              android_dir = package / 'android'
+              if not android_dir.is_dir():
+                  continue
+              for gradle_file in list(android_dir.glob('build.gradle')) + list(android_dir.glob('build.gradle.kts')):
+                  source = gradle_file.read_text()
+                  updated = re.sub(r'compileSdkVersion\s+34\b', 'compileSdkVersion 36', source)
+                  updated = re.sub(r'compileSdk\s*=\s*34\b', 'compileSdk = 36', updated)
+                  if updated != source:
+                      gradle_file.write_text(updated)
+                      changed.append(f'{package.name}/{gradle_file.name}')
+
+          if not any(name.startswith('just_audio-') for name in changed):
+              raise SystemExit(
+                  'just_audio Android module compileSdk 34 declaration was not found; '
+                  f'updated modules: {changed}'
+              )
+          print('Raised plugin compile SDK to API 36: ' + ', '.join(changed))
+          PY
 
       - name: Disable broken transitive Android lint task
         run: |
