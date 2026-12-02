@@ -447,7 +447,7 @@ jobs:
               implementation("androidx.media3:media3-exoplayer-dash:1.11.1")
           }
           EOF
-          ./gradlew -p android :app:dependencyInsight --dependency androidx.media3:media3-exoplayer --configuration releaseRuntimeClasspath
+          ./android/gradlew -p android :app:dependencyInsight --dependency androidx.media3:media3-exoplayer --configuration releaseRuntimeClasspath
 
       - name: Disable broken transitive Android lint task
         run: |
