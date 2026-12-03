@@ -381,7 +381,6 @@ jobs:
               implementation("androidx.media3:media3-ui:1.11.1")
           }
           EOF
-          ./android/gradlew -p android :app:dependencyInsight --dependency androidx.media3:media3-exoplayer --configuration releaseRuntimeClasspath
 
       - name: Force Android plugin compile SDK to API 36 for Media3
         run: |
