@@ -25,6 +25,7 @@ class NativeBatchDownloadService : Service() {
         const val ACTION_FINISH = "com.moviefox.download.FINISH_BATCH"
         const val EXTRA_TASK_ID = "taskId"
         const val EXTRA_PAYLOAD = "payload"
+        const val EXTRA_TOTAL = "total"
         const val PREFS = "moviefox_background_downloads"
         const val CHANNEL_ID = "moviefox_native_batch_downloads"
         const val NOTIFICATION_ID = 8621
@@ -127,8 +128,9 @@ class NativeBatchDownloadService : Service() {
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_PREPARE) {
+            episodeCount = intent.getIntExtra(EXTRA_TOTAL, 0)
             acquireDownloadWakeLock()
-            saveState(taskId, activeTitle, "running", 0, 0, "Preparing stream links · keep app open")
+            saveState(taskId, activeTitle, "running", 0, episodeCount.toLong(), "Preparing stream links · keep app open")
             return START_STICKY
         }
         val payload = intent?.getStringExtra(EXTRA_PAYLOAD)
