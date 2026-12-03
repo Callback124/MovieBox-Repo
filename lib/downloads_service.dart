@@ -91,7 +91,7 @@ class DownloadService extends ChangeNotifier {
     await _writeRecord({'id': id, 'title': title, 'fileName': '', 'url': '',
       'status': 'running', 'downloaded': 0, 'total': total, 'localUri': null,
       'reason': 0, 'phase': 'Preparing'});
-    await _channel.invokeMethod<bool>('prepareBatch', {'taskId': id, 'title': title});
+    await _channel.invokeMethod<bool>('prepareBatch', {'taskId': id, 'title': title, 'total': total});
     return id;
   }
 
