@@ -1,8 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:ffmpeg_kit_flutter_new_https/ffmpeg_kit.dart';
-import 'package:ffmpeg_kit_flutter_new_https/return_code.dart';
 import 'package:http/http.dart' as http;
 
 import 'downloads_service.dart';
@@ -279,91 +277,70 @@ class _DownloadPageState extends State<DownloadPage> {
 
   Future<void> _mergeStoryTvEpisodes(List<_DownloadChoice> selected, int taskId) async {
     if (selected.isEmpty) return;
-    final sorted = [...selected]..sort((a, b) => a.episode!.season != b.episode!.season ? a.episode!.season.compareTo(b.episode!.season) : a.episode!.episode.compareTo(b.episode!.episode));
-    final tempRoot = await getTemporaryDirectory();
-    final work = Directory('${tempRoot.path}/${_item.pid}_${DateTime.now().microsecondsSinceEpoch}');
+    final sorted = [...selected]..sort((a, b) =>
+      a.episode!.season != b.episode!.season
+        ? a.episode!.season.compareTo(b.episode!.season)
+        : a.episode!.episode.compareTo(b.episode!.episode));
+    final support = await getApplicationSupportDirectory();
+    final work = Directory('${support.path}/moviefox_batch_${taskId.abs()}');
     await work.create(recursive: true);
     final outputDir = await getApplicationDocumentsDirectory();
     final fileName = '${_safe(_item.title)}_E${sorted.first.episode!.episode.toString().padLeft(3, '0')}-E${sorted.last.episode!.episode.toString().padLeft(3, '0')}.mp4';
     final output = '${outputDir.path}/$fileName';
     final concat = File('${work.path}/concat.txt');
     try {
-      final paths = List<String?>.filled(sorted.length, null);
-      var cursor = 0;
-      var completed = 0;
-      Object? workerError;
-      Future<void> worker() async {
-        while (true) {
-          final i = cursor++;
-          if (i >= sorted.length || workerError != null) return;
-          try {
-            final choice = sorted[i];
-            await DownloadService.instance.updateMergeTask(taskId,
-              completed: completed, total: sorted.length,
-              phase: 'Downloading episode ${choice.episode!.episode} of ${sorted.length}');
-            // Resolve a fresh signed CDN URL for every episode immediately before download.
-            final sources = await getSources(_item, choice.episode);
-            final master = sources.firstWhere(
-              (x) => x.playable && (Uri.tryParse(x.url ?? '')?.path.toLowerCase().endsWith('.m3u8') ?? false),
-              orElse: () => sources.firstWhere((x) => x.playable,
-                orElse: () => throw Exception('Episode ${choice.episode!.episode} stream is no longer available.')),
-            );
-            final isHls = Uri.tryParse(master.url ?? '')?.path.toLowerCase().endsWith('.m3u8') ?? false;
-            final variants = isHls ? await _storyTvVariants(master) : <Source>[master];
-            final source = variants.firstWhere((x) => x.name == choice.quality,
-              orElse: () => variants.first);
-            final episodeFile = '${work.path}/episode_${i.toString().padLeft(4, '0')}.mp4';
-            final headers = source.headers.entries.map((e) => '${e.key}: ${e.value}\r\n').join();
-            final samePlaylist = source.url == master.url;
-            final ffmpegArgs = <String>[
-              '-y', '-headers', headers, '-i', master.url!,
-              if (isHls && !samePlaylist) ...[
-                '-headers', headers, '-i', source.url!,
-                '-map', '1:v:0', '-map', '0:a:0?',
-              ] else if (isHls) ...[
-                '-map', '0:v:0', '-map', '0:a:0?',
-              ],
-              '-c', 'copy', if (isHls) '-bsf:a', if (isHls) 'aac_adtstoasc', episodeFile,
-            ];
-            final session = await FFmpegKit.executeWithArguments(ffmpegArgs);
-            final code = await session.getReturnCode();
-            if (!ReturnCode.isSuccess(code)) {
-              final logs = await session.getOutput();
-              throw Exception('Episode ${choice.episode!.episode} failed. ${(logs ?? '').split('\n').reversed.take(5).toList().reversed.join(' ')}');
-            }
-            if (!await File(episodeFile).exists() || await File(episodeFile).length() == 0) {
-              throw Exception('Episode ${choice.episode!.episode} produced an empty video.');
-            }
-            paths[i] = episodeFile;
-            completed++;
-            await DownloadService.instance.updateMergeTask(taskId,
-              completed: completed, total: sorted.length,
-              phase: 'Downloaded ${completed}/${sorted.length} episodes');
-          } catch (e) {
-            workerError ??= e;
-          }
-        }
+      final commands = <Map<String, dynamic>>[];
+      final paths = <String>[];
+      for (var i = 0; i < sorted.length; i++) {
+        final choice = sorted[i];
+        // Resolve signed source URLs while the app is in the foreground, then
+        // hand the complete batch to the native foreground service.
+        final sources = await getSources(_item, choice.episode);
+        final master = sources.firstWhere(
+          (x) => x.playable &&
+            (Uri.tryParse(x.url ?? '')?.path.toLowerCase().endsWith('.m3u8') ?? false),
+          orElse: () => sources.firstWhere((x) => x.playable,
+            orElse: () => throw Exception('Episode ${choice.episode!.episode} stream is no longer available.')),
+        );
+        final isHls = Uri.tryParse(master.url ?? '')?.path.toLowerCase().endsWith('.m3u8') ?? false;
+        final variants = isHls ? await _storyTvVariants(master) : <Source>[master];
+        final source = variants.firstWhere((x) => x.name == choice.quality,
+          orElse: () => variants.first);
+        final episodeFile = '${work.path}/episode_${i.toString().padLeft(4, '0')}.mp4';
+        paths.add(episodeFile);
+        final headers = source.headers.entries.map((e) => '${e.key}: ${e.value}\\r\\n').join();
+        final samePlaylist = source.url == master.url;
+        final args = <String>[
+          '-y', '-headers', headers, '-i', master.url!,
+          if (isHls && !samePlaylist) ...[
+            '-headers', headers, '-i', source.url!,
+            '-map', '1:v:0', '-map', '0:a:0?',
+          ] else if (isHls) ...[
+            '-map', '0:v:0', '-map', '0:a:0?',
+          ],
+          '-c', 'copy', if (isHls) '-bsf:a', if (isHls) 'aac_adtstoasc', episodeFile,
+        ];
+        commands.add({'args': args, 'outputPath': episodeFile});
       }
-      await Future.wait(List.generate(sorted.length < 3 ? sorted.length : 3, (_) => worker()));
-      if (workerError != null) throw workerError!;
-      await concat.writeAsString(paths.map((p) => "file '${p!.replaceAll("'", "'\\''")}'\n").join());
-      final merge = await FFmpegKit.executeWithArguments([
-        '-y', '-f', 'concat', '-safe', '0', '-i', concat.path,
-        '-c', 'copy', '-movflags', '+faststart', output,
-      ]);
-      final mergeCode = await merge.getReturnCode();
-      if (!ReturnCode.isSuccess(mergeCode)) {
-        throw Exception('Episodes could not be merged into one MP4. ${await merge.getOutput() ?? ''}');
-      }
-      if (DownloadService.instance.downloadLocation == 'both') {
-        await DownloadService.instance.saveMergedToGallery(output, fileName);
-      }
-      final outputSize = await File(output).length();
-      await DownloadService.instance.updateMergeTask(taskId, completed: outputSize, total: outputSize, phase: 'Completed', status: 'complete', localUri: File(output).uri.toString(), fileName: fileName);
+      await concat.writeAsString(paths.map((p) =>
+        "file '${p.replaceAll("'", "'\\\\''")}'\\n").join());
+      await DownloadService.instance.startNativeBatch(
+        taskId: taskId,
+        title: '${_item.title} · ${sorted.length} episodes',
+        payload: {
+          'title': '${_item.title} · ${sorted.length} episodes',
+          'commands': commands,
+          'concatPath': concat.path,
+          'outputPath': output,
+          'fileName': fileName,
+          'gallery': DownloadService.instance.downloadLocation == 'both',
+        },
+      );
     } catch (e) {
-      await DownloadService.instance.updateMergeTask(taskId, completed: 0, total: sorted.length, phase: 'Failed: $e', status: 'failed', reason: 1);
-    } finally {
-      if (await work.exists()) await work.delete(recursive: true);
+      await DownloadService.instance.updateMergeTask(
+        taskId, completed: 0, total: sorted.length,
+        phase: 'Failed: $e', status: 'failed', reason: 1,
+      );
     }
   }
 
