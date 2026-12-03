@@ -335,9 +335,9 @@ class _PlayerPageState extends State<PlayerPage> {
     final old = _player;
     old?.removeListener(_onPlayerChanged);
     if (old != null) await old.dispose();
-    final controller = await NativeExoPlayerController.create(uri: file.uri.toString(), isFile: true);
-    _player = controller;
     try {
+      final controller = await NativeExoPlayerController.create(uri: file.uri.toString(), isFile: true);
+      _player = controller;
       await controller.initialize();
       if (!mounted || _player != controller) return;
       final landscape = controller.value.size.width >= controller.value.size.height;
