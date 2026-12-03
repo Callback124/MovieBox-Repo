@@ -108,6 +108,7 @@ class NativeBatchDownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val taskId = intent?.getLongExtra(EXTRA_TASK_ID, 0L) ?: 0L
+        startForeground(NOTIFICATION_ID, notification(activeTitle, "Updating background download", 0, true))
         if (intent?.action == ACTION_CANCEL) {
             FFmpegKit.cancel()
             saveState(taskId, activeTitle, "cancelled", currentEpisode.toLong(), episodeCount.toLong(), "Cancelled", reason = 2)
@@ -121,7 +122,6 @@ class NativeBatchDownloadService : Service() {
             return START_NOT_STICKY
         }
         try {
-            startForeground(NOTIFICATION_ID, notification("MovieFox download", "Starting background download", 0, true))
             handler.removeCallbacks(progressTicker)
             handler.post(progressTicker)
             val power = getSystemService(POWER_SERVICE) as PowerManager
@@ -227,8 +227,10 @@ class NativeBatchDownloadService : Service() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(progressTicker)
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
+        executor.shutdown()
         super.onDestroy()
     }
 
