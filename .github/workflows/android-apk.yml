@@ -456,29 +456,40 @@ jobs:
           import re
 
           root = Path.home() / '.pub-cache' / 'hosted' / 'pub.dev'
-          just_audio_files = list(root.glob('just_audio-*/android/build.gradle')) + list(root.glob('just_audio-*/android/build.gradle.kts'))
-          if not just_audio_files:
-              raise SystemExit('Could not find just_audio Android Gradle file in pub cache')
+          packages = list(root.glob('just_audio-*'))
+          if not packages:
+              raise SystemExit('Could not find just_audio package in pub cache')
 
-          changed = []
-          for package in root.glob('*'):
+          patched_files = []
+          for package in packages:
               android_dir = package / 'android'
-              if not android_dir.is_dir():
-                  continue
-              for gradle_file in list(android_dir.glob('build.gradle')) + list(android_dir.glob('build.gradle.kts')):
+              for gradle_file in [*android_dir.glob('build.gradle'), *android_dir.glob('build.gradle.kts')]:
                   source = gradle_file.read_text()
-                  pattern = r'(compileSdkVersion|compileSdk)(\s*=\s*|\s+)(?:flutter\.compileSdkVersion|[0-9]+)'
-                  updated, count = re.subn(pattern, lambda m: m.group(1) + m.group(2) + '36', source)
-                  if count:
-                      gradle_file.write_text(updated)
-                      changed.append(f'{package.name}/{gradle_file.name}')
+                  lines = source.splitlines()
+                  updated_lines = []
+                  found = 0
+                  for line in lines:
+                      if re.match(r'^\\s*compileSdk(?:Version)?\\b', line):
+                          indent = line[:len(line) - len(line.lstrip())]
+                          declaration = 'compileSdk = 36' if gradle_file.suffix == '.kts' else 'compileSdkVersion 36'
+                          updated_lines.append(indent + declaration)
+                          found += 1
+                      else:
+                          updated_lines.append(line)
+                  if found:
+                      gradle_file.write_text('\\n'.join(updated_lines) + '\\n')
+                      patched_files.append((str(gradle_file), found))
 
-          for gradle_file in just_audio_files:
-              text = gradle_file.read_text()
-              if not re.search(r'compileSdkVersion\s+36|compileSdk\s*=\s*36', text):
-                  raise SystemExit(f'just_audio compileSdk was not raised to 36 in {gradle_file}')
+          if not patched_files:
+              raise SystemExit('No compileSdk declaration found in just_audio Android Gradle file')
 
-          print('Raised Android plugin compile SDK declarations to API 36: ' + ', '.join(changed))
+          for filename, _ in patched_files:
+              source = Path(filename).read_text()
+              expected = r'^\\s*compileSdk\\s*=\\s*36\\s*$' if filename.endswith('.kts') else r'^\\s*compileSdkVersion\\s+36\\s*$'
+              if not re.search(expected, source, re.M):
+                  raise SystemExit(f'just_audio compileSdk API 36 verification failed: {filename}')
+
+          print('Set just_audio Android compile SDK to API 36: ' + ', '.join(Path(p).name for p, _ in patched_files))
           PY
 
       - name: Disable broken transitive Android lint task
