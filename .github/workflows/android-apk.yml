@@ -192,6 +192,50 @@ jobs:
                       .setMethodCallHandler { call, result ->
                           val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
                           when (call.method) {
+                              "startBatch" -> try {
+                                  val args = call.arguments as Map<*, *>
+                                  val taskId = (args["taskId"] as Number).toLong()
+                                  val intent = Intent(this, NativeBatchDownloadService::class.java).apply {
+                                      action = NativeBatchDownloadService.ACTION_START
+                                      putExtra(NativeBatchDownloadService.EXTRA_TASK_ID, taskId)
+                                      putExtra(NativeBatchDownloadService.EXTRA_PAYLOAD, args["payload"].toString())
+                                  }
+                                  if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) startForegroundService(intent)
+                                  else startService(intent)
+                                  result.success(true)
+                              } catch (e: Exception) { result.error("BATCH_START_FAILED", e.message, null) }
+                              "cancelBatch" -> {
+                                  val args = call.arguments as? Map<*, *> ?: emptyMap<Any, Any>()
+                                  val intent = Intent(this, NativeBatchDownloadService::class.java).apply {
+                                      action = NativeBatchDownloadService.ACTION_CANCEL
+                                      putExtra(NativeBatchDownloadService.EXTRA_TASK_ID, (args["taskId"] as? Number)?.toLong() ?: 0L)
+                                  }
+                                  if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) startForegroundService(intent)
+                                  else startService(intent)
+                                  result.success(true)
+                              }
+                              "queryMergeTasks" -> try {
+                                  val rows = getSharedPreferences(NativeBatchDownloadService.PREFS, MODE_PRIVATE).all.values
+                                      .filterIsInstance<String>().mapNotNull { raw ->
+                                          try {
+                                              val json = org.json.JSONObject(raw)
+                                              val row = mutableMapOf<String, Any?>()
+                                              val keys = json.keys()
+                                              while (keys.hasNext()) {
+                                                  val key = keys.next()
+                                                  val value = json.get(key)
+                                                  row[key] = if (value == org.json.JSONObject.NULL) null else value
+                                              }
+                                              row
+                                          } catch (_: Exception) { null }
+                                      }
+                                  result.success(rows)
+                              } catch (e: Exception) { result.error("BATCH_QUERY_FAILED", e.message, null) }
+                              "removeMergeTask" -> {
+                                  val id = ((call.arguments as? Map<*, *>)?.get("taskId") as? Number)?.toLong()
+                                  if (id != null) getSharedPreferences(NativeBatchDownloadService.PREFS, MODE_PRIVATE).edit().remove("task_$id").apply()
+                                  result.success(true)
+                              }
                               "enqueue" -> try {
                                   if (android.os.Build.VERSION.SDK_INT >= 33 &&
                                       checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -275,6 +319,7 @@ jobs:
           }
           EOF
           cp android/native/NativeExoPlayerPlugin.kt android/app/src/main/kotlin/com/moviefox/moviefox/NativeExoPlayerPlugin.kt
+          cp android/native/NativeBatchDownloadService.kt android/app/src/main/kotlin/com/moviefox/moviefox/NativeBatchDownloadService.kt
           echo "Configured MainActivity and registered direct native Media3 ExoPlayer"
 
       - name: Declare Android audio playback service
@@ -298,6 +343,11 @@ jobs:
                   android:name="com.moviefox.moviefox.DownloadForegroundService"
                   android:foregroundServiceType="dataSync"
                   android:exported="false" />
+              <service
+                  android:name="com.moviefox.moviefox.NativeBatchDownloadService"
+                  android:foregroundServiceType="dataSync"
+                  android:exported="false"
+                  android:stopWithTask="false" />
               <service
                   android:name="com.ryanheise.audioservice.AudioService"
                   android:foregroundServiceType="mediaPlayback"
