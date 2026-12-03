@@ -2,8 +2,10 @@ name: Build MovieFox Android Release APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'fix/media3-kotlin-native']
     tags: ['v*']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -336,12 +338,12 @@ jobs:
           content = path.read_text()
           item = '        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>'
           for style in ('LaunchTheme', 'NormalTheme'):
-              pattern = rf'(<style name="{style}"[^>]*>)(.*?)(</style>)'
+              pattern = rf'<style name="{style}"[^>]*>(.*?)</style>'
               match = re.search(pattern, content, re.S)
               if not match:
                   raise SystemExit(f'Missing {style} in styles.xml')
-              if 'windowLayoutInDisplayCutoutMode' not in match.group(2):
-                  content = content[:match.start()] + match.group(1) + match.group(2) + '\n' + item + '\n' + match.group(3) + content[match.end():]
+              if 'windowLayoutInDisplayCutoutMode' not in match.group(1):
+                  content = content[:match.start(1)] + match.group(1) + '\n' + item + '\n' + content[match.end(1):]
           path.write_text(content)
           print('Enabled short-edge display cutout layout for fullscreen playback')
           PY
@@ -352,53 +354,73 @@ jobs:
       - name: Generate Android launcher icons
         run: dart run flutter_launcher_icons
 
-      - name: Enable high-resolution ExoPlayer playback and decoder fallback
+      - name: Configure native Media3 ExoPlayer in video_player_android (Kotlin)
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import re
+
           root = Path.home() / '.pub-cache' / 'hosted' / 'pub.dev'
-          candidates = list(root.glob('video_player_android-*/android/src/main/java/**/*.java'))
+          candidates = []
+          for package in root.glob('video_player_android-*'):
+              candidates.extend(package.glob('android/src/main/kotlin/**/TextureVideoPlayer.kt'))
+              candidates.extend(package.glob('android/src/main/kotlin/**/PlatformViewVideoPlayer.kt'))
+
+          if len(candidates) < 2:
+              raise SystemExit(
+                  'Expected Kotlin texture and platform-view ExoPlayer implementations; '
+                  f'found {len(candidates)}'
+              )
+
           patched = 0
           for path in candidates:
               source = path.read_text()
-              if 'androidx.media3.exoplayer.ExoPlayer' not in source or 'new ExoPlayer.Builder(context)' not in source:
+              if 'androidx.media3.exoplayer.ExoPlayer' not in source:
                   continue
-              if 'import androidx.media3.exoplayer.DefaultRenderersFactory;' not in source:
+
+              if 'import androidx.media3.exoplayer.DefaultRenderersFactory' not in source:
                   source = source.replace(
-                      'import androidx.media3.exoplayer.ExoPlayer;',
-                      'import androidx.media3.exoplayer.ExoPlayer;' + chr(10) +
-                      'import androidx.media3.exoplayer.DefaultRenderersFactory;' + chr(10) +
-                      'import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;'
+                      'import androidx.media3.exoplayer.DefaultLoadControl',
+                      'import androidx.media3.exoplayer.DefaultLoadControl\n'
+                      'import androidx.media3.exoplayer.DefaultRenderersFactory'
                   )
-              helper = '''
-              private static DefaultTrackSelector createUnrestrictedTrackSelector(Context context) {
-                  DefaultTrackSelector selector = new DefaultTrackSelector(context);
-                  selector.setParameters(selector.buildUponParameters()
-                      .clearVideoSizeConstraints()
-                      .setMaxVideoSize(Integer.MAX_VALUE, Integer.MAX_VALUE)
-                      .setExceedVideoConstraintsIfNecessary(true)
-                      .setExceedRendererCapabilitiesIfNecessary(true));
-                  return selector;
-              }
-              '''
-              if 'createUnrestrictedTrackSelector' not in source:
-                  match = re.search(r'(^[ \t]*(?:public[ \t]+)?(?:final[ \t]+)?class[ \t]+\w+[^{]*\{)', source, re.M)
-                  if not match:
-                      raise SystemExit(f'Could not find Java class declaration in {path}')
-                  source = source[:match.end()] + helper + source[match.end():]
-              source = source.replace(
-                  'new ExoPlayer.Builder(context)',
-                  'new ExoPlayer.Builder(context, new DefaultRenderersFactory(context)'
-                  '.setEnableDecoderFallback(true)'
-                  '.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER))'
-                  '.setTrackSelector(createUnrestrictedTrackSelector(context))'
-              )
+
+              old_builder = 'val builder = ExoPlayer.Builder(context)'
+              new_builder = '''val renderersFactory =
+                      DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+                  val builder = ExoPlayer.Builder(context, renderersFactory)'''
+              if old_builder in source:
+                  source = source.replace(old_builder, new_builder, 1)
+
+              old_selector = 'val trackSelector = DefaultTrackSelector(context)'
+              new_selector = '''val trackSelector =
+                      DefaultTrackSelector(context).apply {
+                        setParameters(
+                            buildUponParameters()
+                                .clearVideoSizeConstraints()
+                                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                                .setExceedVideoConstraintsIfNecessary(true)
+                                .setExceedRendererCapabilitiesIfNecessary(true)
+                                .build())
+                      }'''
+              if old_selector in source:
+                  source = source.replace(old_selector, new_selector, 1)
+
+              if old_builder in source or old_selector in source:
+                  raise SystemExit(f'Partial ExoPlayer patch detected in {path}')
+              if 'val builder = ExoPlayer.Builder(context, renderersFactory)' not in source:
+                  raise SystemExit(f'ExoPlayer builder patch missing in {path}')
+              if 'setExceedRendererCapabilitiesIfNecessary(true)' not in source:
+                  raise SystemExit(f'Unrestricted video track selector missing in {path}')
+
               path.write_text(source)
               patched += 1
-          if patched == 0:
-              raise SystemExit('Could not safely patch video_player_android ExoPlayer builder')
-          print(f'Enabled decoder fallback and unrestricted video sizes in {patched} Android player source file(s)')
+
+          if patched < 2:
+              raise SystemExit(
+                  'Expected to patch both native ExoPlayer render paths; '
+                  f'patched {patched}'
+              )
+          print(f'Configured decoder fallback and unrestricted video sizes in {patched} Kotlin player files')
           PY
 
       - name: Pin Google AndroidX Media3 ExoPlayer stable 1.11.1
@@ -425,7 +447,50 @@ jobs:
               implementation("androidx.media3:media3-exoplayer-dash:1.11.1")
           }
           EOF
-          ./gradlew -p android :app:dependencyInsight --dependency androidx.media3:media3-exoplayer --configuration releaseRuntimeClasspath
+          ./android/gradlew -p android :app:dependencyInsight --dependency androidx.media3:media3-exoplayer --configuration releaseRuntimeClasspath
+
+      - name: Force Android plugin compile SDK to API 36 for Media3
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          root = Path.home() / '.pub-cache' / 'hosted' / 'pub.dev'
+          packages = list(root.glob('just_audio-*'))
+          if not packages:
+              raise SystemExit('Could not find just_audio package in pub cache')
+
+          patched_files = []
+          for package in packages:
+              android_dir = package / 'android'
+              for gradle_file in [*android_dir.glob('build.gradle'), *android_dir.glob('build.gradle.kts')]:
+                  source = gradle_file.read_text()
+                  lines = source.splitlines()
+                  updated_lines = []
+                  found = 0
+                  for line in lines:
+                      if re.match(r'^\s*compileSdk(?:Version)?\b', line):
+                          indent = line[:len(line) - len(line.lstrip())]
+                          declaration = 'compileSdk = 36' if gradle_file.suffix == '.kts' else 'compileSdkVersion 36'
+                          updated_lines.append(indent + declaration)
+                          found += 1
+                      else:
+                          updated_lines.append(line)
+                  if found:
+                      gradle_file.write_text('\n'.join(updated_lines) + '\n')
+                      patched_files.append((str(gradle_file), found))
+
+          if not patched_files:
+              raise SystemExit('No compileSdk declaration found in just_audio Android Gradle file')
+
+          for filename, _ in patched_files:
+              source = Path(filename).read_text()
+              expected = r'^\s*compileSdk\s*=\s*36\s*$' if filename.endswith('.kts') else r'^\s*compileSdkVersion\s+36\s*$'
+              if not re.search(expected, source, re.M):
+                  raise SystemExit(f'just_audio compileSdk API 36 verification failed: {filename}')
+
+          print('Set just_audio Android compile SDK to API 36: ' + ', '.join(Path(p).name for p, _ in patched_files))
+          PY
 
       - name: Disable broken transitive Android lint task
         run: |
