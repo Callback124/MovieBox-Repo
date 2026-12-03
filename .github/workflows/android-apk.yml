@@ -469,7 +469,7 @@ jobs:
                   updated_lines = []
                   found = 0
                   for line in lines:
-                      if re.match(r'^\\s*compileSdk(?:Version)?\\b', line):
+                      if re.match(r'^\s*compileSdk(?:Version)?\b', line):
                           indent = line[:len(line) - len(line.lstrip())]
                           declaration = 'compileSdk = 36' if gradle_file.suffix == '.kts' else 'compileSdkVersion 36'
                           updated_lines.append(indent + declaration)
@@ -477,7 +477,7 @@ jobs:
                       else:
                           updated_lines.append(line)
                   if found:
-                      gradle_file.write_text('\\n'.join(updated_lines) + '\\n')
+                      gradle_file.write_text('\n'.join(updated_lines) + '\n')
                       patched_files.append((str(gradle_file), found))
 
           if not patched_files:
@@ -485,7 +485,7 @@ jobs:
 
           for filename, _ in patched_files:
               source = Path(filename).read_text()
-              expected = r'^\\s*compileSdk\\s*=\\s*36\\s*$' if filename.endswith('.kts') else r'^\\s*compileSdkVersion\\s+36\\s*$'
+              expected = r'^\s*compileSdk\s*=\s*36\s*$' if filename.endswith('.kts') else r'^\s*compileSdkVersion\s+36\s*$'
               if not re.search(expected, source, re.M):
                   raise SystemExit(f'just_audio compileSdk API 36 verification failed: {filename}')
 
