@@ -110,7 +110,7 @@ class NativeExoPlayerPlugin private constructor(
         player.currentTracks.groups.forEachIndexed { groupIndex, group ->
             if (group.type == C.TRACK_TYPE_VIDEO) for (trackIndex in 0 until group.length) {
                 val f = group.getTrackFormat(trackIndex)
-                val label = f.label ?: if (f.height > 0) "\${f.height}p" else "Video"
+                val label = f.label ?: if (f.height > 0) "${f.height}p" else "Video"
                 out.add(mapOf("id" to "$groupIndex:$trackIndex", "width" to f.width,
                     "height" to f.height, "bitrate" to f.bitrate, "label" to label))
             }
