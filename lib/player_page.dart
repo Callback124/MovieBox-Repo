@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:video_player/video_player.dart';
+import 'native_exo_player.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'models.dart';
@@ -26,7 +26,7 @@ class PlayerPage extends StatefulWidget {
 }
 
 class _PlayerPageState extends State<PlayerPage> {
-  VideoPlayerController? _player;
+  NativeExoPlayerController? _player;
   late Item _item = widget.item;
 
   late Episode? _ep = widget.ep;
@@ -249,10 +249,9 @@ class _PlayerPageState extends State<PlayerPage> {
     final old = _player;
     old?.removeListener(_onPlayerChanged);
     if (old != null) await old.dispose();
-    final controller = VideoPlayerController.networkUrl(
-      Uri.parse(s.url!),
-      httpHeaders: s.headers,
-      videoPlayerOptions: VideoPlayerOptions(),
+    final controller = await NativeExoPlayerController.create(
+      uri: s.url!,
+      headers: s.headers,
     );
     _player = controller;
     try {
@@ -261,7 +260,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
       // Story TV and Free Reels expose master HLS URLs. Read ExoPlayer's adaptive video
       // tracks from that same controller; never load variant playlist URLs.
-      if ((_item.pid == 'storytv' || _item.pid == 'freereels') && controller.isVideoTrackSupportAvailable()) {
+      if (_item.pid == 'storytv' || _item.pid == 'freereels') {
         try {
           final tracks = await controller.getVideoTracks();
           if (!mounted || _player != controller) return false;
@@ -336,7 +335,7 @@ class _PlayerPageState extends State<PlayerPage> {
     final old = _player;
     old?.removeListener(_onPlayerChanged);
     if (old != null) await old.dispose();
-    final controller = VideoPlayerController.file(file);
+    final controller = await NativeExoPlayerController.create(uri: file.uri.toString(), isFile: true);
     _player = controller;
     try {
       await controller.initialize();
@@ -1054,7 +1053,7 @@ class _PlayerPageState extends State<PlayerPage> {
                         child: SizedBox(
                           width: videoSize.width,
                           height: videoSize.height,
-                          child: VideoPlayer(_player!),
+                          child: _player!.buildVideoView(),
                         ),
                       ),
                     );
