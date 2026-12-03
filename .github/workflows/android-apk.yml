@@ -192,6 +192,28 @@ jobs:
                       .setMethodCallHandler { call, result ->
                           val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
                           when (call.method) {
+                              "prepareBatch" -> try {
+                                  val args = call.arguments as Map<*, *>
+                                  val taskId = (args["taskId"] as Number).toLong()
+                                  val intent = Intent(this, NativeBatchDownloadService::class.java).apply {
+                                      action = NativeBatchDownloadService.ACTION_PREPARE
+                                      putExtra(NativeBatchDownloadService.EXTRA_TASK_ID, taskId)
+                                      putExtra("title", args["title"]?.toString() ?: "MovieFox download")
+                                  }
+                                  if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) startForegroundService(intent)
+                                  else startService(intent)
+                                  result.success(true)
+                              } catch (e: Exception) { result.error("BATCH_PREPARE_FAILED", e.message, null) }
+                              "finishBatch" -> {
+                                  val args = call.arguments as? Map<*, *> ?: emptyMap<Any, Any>()
+                                  val intent = Intent(this, NativeBatchDownloadService::class.java).apply {
+                                      action = NativeBatchDownloadService.ACTION_FINISH
+                                      putExtra(NativeBatchDownloadService.EXTRA_TASK_ID, (args["taskId"] as? Number)?.toLong() ?: 0L)
+                                  }
+                                  if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) startForegroundService(intent)
+                                  else startService(intent)
+                                  result.success(true)
+                              }
                               "startBatch" -> try {
                                   if (android.os.Build.VERSION.SDK_INT >= 33 &&
                                       checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
