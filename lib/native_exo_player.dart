@@ -58,10 +58,10 @@ class NativeVideoValue {
 }
 
 class NativeExoPlayerController extends ChangeNotifier {
-  NativeExoPlayerController._(this.playerId);
+  NativeExoPlayerController._(this.playerId, this.textureId);
   static const MethodChannel _channel = MethodChannel('moviefox/native_exoplayer');
-  static const String viewType = 'moviefox/native_exoplayer_view';
   final int playerId;
+  final int textureId;
   StreamSubscription<dynamic>? _events;
   NativeVideoValue value = const NativeVideoValue();
   bool _disposed = false;
@@ -74,11 +74,13 @@ class NativeExoPlayerController extends ChangeNotifier {
     Map<String, String> headers = const {},
     bool isFile = false,
   }) async {
-    final id = await _channel.invokeMethod<int>('create', {
+    final created = await _channel.invokeMapMethod<String, dynamic>('create', {
       'uri': uri, 'headers': headers, 'isFile': isFile,
     });
-    if (id == null) throw StateError('Native ExoPlayer did not return a player id');
-    final controller = NativeExoPlayerController._(id);
+    final id = created?['playerId'] as int?;
+    final textureId = created?['textureId'] as int?;
+    if (id == null || textureId == null) throw StateError('Native ExoPlayer did not return player/texture ids');
+    final controller = NativeExoPlayerController._(id, textureId);
     controller._events = EventChannel('moviefox/native_exoplayer/events/$id')
         .receiveBroadcastStream().listen(controller._onEvent, onError: (Object error) {
       controller.value = controller.value.copyWith(hasError: true, errorDescription: error.toString());
@@ -141,11 +143,7 @@ class NativeExoPlayerController extends ChangeNotifier {
     await _call<void>('selectTrack', {'groupIndex': int.parse(parts[0]), 'trackIndex': int.parse(parts[1])});
   }
 
-  Widget buildVideoView() => AndroidView(
-    viewType: viewType,
-    creationParams: {'playerId': playerId},
-    creationParamsCodec: const StandardMessageCodec(),
-  );
+  Widget buildVideoView() => Texture(textureId: textureId, filterQuality: FilterQuality.low);
 
   Future<void> dispose() async {
     if (_disposed) return;
