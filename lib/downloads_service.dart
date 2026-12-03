@@ -91,7 +91,7 @@ class DownloadService extends ChangeNotifier {
     await _writeRecord({'id': id, 'title': title, 'fileName': '', 'url': '',
       'status': 'running', 'downloaded': 0, 'total': total, 'localUri': null,
       'reason': 0, 'phase': 'Preparing'});
-    await _foregroundChannel.invokeMethod<void>('start', {'title': title, 'progress': 0});
+    await _foregroundChannel.invokeMethod<void>('start', {'taskId': id, 'title': title, 'progress': 0, 'phase': 'Preparing download'});
     return id;
   }
 
@@ -110,10 +110,10 @@ class DownloadService extends ChangeNotifier {
       if (fileName != null) 'fileName': fileName};
     await prefs.setString(_key, jsonEncode(list));
     if (status == 'complete' || status == 'failed' || status == 'cancelled') {
-      await _foregroundChannel.invokeMethod<void>('stop');
+      await _foregroundChannel.invokeMethod<void>('stop', {'taskId': id});
     } else {
       final progress = total > 0 ? (completed * 100 / total).round().clamp(0, 100) : 0;
-      await _foregroundChannel.invokeMethod<void>('update', {'title': list[index]['title'] ?? 'MovieFox download', 'progress': progress});
+      await _foregroundChannel.invokeMethod<void>('update', {'taskId': id, 'title': list[index]['title'] ?? 'MovieFox download', 'progress': progress, 'phase': phase, 'completed': completed, 'total': total});
     }
     await refresh();
   }
