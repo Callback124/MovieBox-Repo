@@ -145,7 +145,7 @@ class NativeExoPlayerPlugin private constructor(
     }
 
     private fun emit(id: Int, p: ExoPlayer, error: String? = null) {
-        sinks[id]?.success(mapOf("initialized" to (p.playbackState != Player.STATE_IDLE),
+        sinks[id]?.success(mapOf("initialized" to (p.playbackState == Player.STATE_READY || p.videoSize.width > 0),
             "isPlaying" to p.isPlaying, "isBuffering" to (p.playbackState == Player.STATE_BUFFERING),
             "isCompleted" to (p.playbackState == Player.STATE_ENDED),
             "duration" to p.duration.coerceAtLeast(0L), "position" to p.currentPosition.coerceAtLeast(0L),
