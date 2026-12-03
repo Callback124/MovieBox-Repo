@@ -8,6 +8,8 @@ import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.Handler
+import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import com.arthenica.ffmpegkit.FFmpegKit
@@ -33,7 +35,21 @@ class NativeBatchDownloadService : Service() {
     @Volatile private var activeTitle = "MovieFox download"
     @Volatile private var currentEpisode = 0
     @Volatile private var episodeCount = 0
-    @Volatile private var finished = false
+    @Volatile private var activePhase = "Starting download"
+    @Volatile private var activeCompleted = 0
+    private val handler = Handler(Looper.getMainLooper())
+    private val progressTicker = object : Runnable {
+        override fun run() {
+            val output = activeOutput
+            if (output != null) {
+                val bytes = if (output.exists()) output.length() else 0L
+                val pct = if (episodeCount > 0) activeCompleted * 100 / episodeCount else 0
+                val detail = if (bytes > 0) "$activePhase · ${bytes / (1024 * 1024)} MB downloaded" else activePhase
+                notificationManager.notify(NOTIFICATION_ID, notification(activeTitle, detail, pct, true))
+                handler.postDelayed(this, 1000)
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -79,11 +95,13 @@ class NativeBatchDownloadService : Service() {
     private fun updateProgress(taskId: Long, title: String, completed: Int, total: Int,
                                phase: String, output: File?) {
         val bytes = output?.takeIf { it.exists() }?.length() ?: 0L
+        activePhase = phase
+        activeCompleted = completed
         saveState(taskId, title, "running", completed.toLong(), total.toLong(),
             if (bytes > 0) "$phase · ${bytes / (1024 * 1024)} MB downloaded" else phase)
         val pct = if (total > 0) completed * 100 / total else 0
         notificationManager.notify(NOTIFICATION_ID,
-            notification(title, if (bytes > 0) "$phase · ${bytes / (1024 * 1024)} MB" else phase, pct, true))
+            notification(title, if (bytes > 0) "$phase · ${bytes / (1024 * 1024)} MB downloaded" else phase, pct, true))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -102,6 +120,8 @@ class NativeBatchDownloadService : Service() {
         }
         try {
             startForeground(NOTIFICATION_ID, notification("MovieFox download", "Starting background download", 0, true))
+            handler.removeCallbacks(progressTicker)
+            handler.post(progressTicker)
             val power = getSystemService(POWER_SERVICE) as PowerManager
             wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MovieFox:BatchDownload").apply {
                 setReferenceCounted(false)
@@ -137,12 +157,17 @@ class NativeBatchDownloadService : Service() {
                 val output = File(item.getString("outputPath"))
                 activeOutput = output
                 currentEpisode = i
+                if (i < completed && output.exists() && output.length() > 0L) {
+                    updateProgress(taskId, activeTitle, completed, episodeCount, "Resuming · episode ${i + 1}/$episodeCount", output)
+                    continue
+                }
+                // A file belonging to the currently interrupted episode is partial;
+                // discard it and restart only that episode after service recreation.
+                if (output.exists()) output.delete()
                 updateProgress(taskId, activeTitle, completed, episodeCount, "Downloading episode ${i + 1}/$episodeCount", output)
-                if (!output.exists() || output.length() == 0L) {
-                    val session = FFmpegKit.executeWithArguments(args)
-                    if (!ReturnCode.isSuccess(session.returnCode)) {
-                        throw IllegalStateException("Episode ${i + 1} failed: ${session.output ?: "FFmpeg error"}")
-                    }
+                val session = FFmpegKit.executeWithArguments(args)
+                if (!ReturnCode.isSuccess(session.returnCode)) {
+                    throw IllegalStateException("Episode ${i + 1} failed: ${session.output ?: "FFmpeg error"}")
                 }
                 if (!output.exists() || output.length() == 0L) {
                     throw IllegalStateException("Episode ${i + 1} produced an empty file")
@@ -151,6 +176,10 @@ class NativeBatchDownloadService : Service() {
                 updateProgress(taskId, activeTitle, completed, episodeCount, "Downloaded $completed/$episodeCount episodes", output)
             }
 
+            val mergedFile = File(outputPath)
+            if (mergedFile.exists()) mergedFile.delete()
+            activeOutput = mergedFile
+            activePhase = "Merging episodes"
             val mergeArgs = arrayOf("-y", "-f", "concat", "-safe", "0", "-i", concatPath,
                 "-c", "copy", "-movflags", "+faststart", outputPath)
             val merge = FFmpegKit.executeWithArguments(mergeArgs)
@@ -172,6 +201,7 @@ class NativeBatchDownloadService : Service() {
                 notification(activeTitle, if (cancelled) "Download cancelled" else "Failed: ${e.message}", 0, false))
         } finally {
             activeOutput = null
+            handler.removeCallbacks(progressTicker)
             wakeLock?.let { if (it.isHeld) it.release() }
             wakeLock = null
             stopForeground(STOP_FOREGROUND_DETACH)
