@@ -499,6 +499,8 @@ jobs:
               implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
               implementation("androidx.media3:media3-exoplayer-dash:1.11.1")
               implementation("androidx.media3:media3-ui:1.11.1")
+              // Expose FFmpegKit classes to the app-level native foreground download service.
+              implementation("com.antonkarpenko:ffmpeg-kit-https:2.2.3")
           }
           EOF
 
