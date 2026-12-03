@@ -103,7 +103,10 @@ class NativeExoPlayerPlugin private constructor(
         }
     }
 
-    private fun player(id: Int?): ExoPlayer = players[id] ?: error("Native ExoPlayer instance not found")
+    private fun player(id: Int?): ExoPlayer {
+        val playerId = id ?: error("Missing native ExoPlayer id")
+        return players[playerId] ?: error("Native ExoPlayer instance not found")
+    }
 
     private fun tracks(player: ExoPlayer): List<Map<String, Any?>> {
         val out = mutableListOf<Map<String, Any?>>()
