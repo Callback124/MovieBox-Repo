@@ -364,11 +364,12 @@ class _DownloadPageState extends State<DownloadPage> {
     }
     if (selected.isEmpty) return;
     if ((_item.pid == 'storytv' || _item.pid == 'freereels') && _series) {
+      setState(() => _queueing = true);
       final taskId = await DownloadService.instance.createMergeTask(
         '${_item.title} · ${selected.length} episodes', selected.length);
-      // Keep the merge alive after this route closes; the Downloads tab observes
-      // its persisted progress record and remains usable while FFmpeg runs.
-      _mergeStoryTvEpisodes(selected, taskId);
+      // Keep this screen alive until signed stream URLs have been resolved and
+      // the native foreground service has accepted the complete batch.
+      await _mergeStoryTvEpisodes(selected, taskId);
       if (mounted) {
         Navigator.of(context).popUntil((route) => route.isFirst);
         DownloadService.instance.onOpenDownloads?.call();
