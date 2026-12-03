@@ -19,6 +19,7 @@ import java.util.concurrent.Executors
 
 class NativeBatchDownloadService : Service() {
     companion object {
+        const val ACTION_PREPARE = "com.moviefox.download.PREPARE_BATCH"
         const val ACTION_START = "com.moviefox.download.START_BATCH"
         const val ACTION_CANCEL = "com.moviefox.download.CANCEL_BATCH"
         const val EXTRA_TASK_ID = "taskId"
@@ -108,13 +109,19 @@ class NativeBatchDownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val taskId = intent?.getLongExtra(EXTRA_TASK_ID, 0L) ?: 0L
-        startForeground(NOTIFICATION_ID, notification(activeTitle, "Updating background download", 0, true))
+        activeTitle = intent?.getStringExtra("title") ?: activeTitle
+        startForeground(NOTIFICATION_ID, notification(activeTitle, "Preparing background download", 0, true))
         if (intent?.action == ACTION_CANCEL) {
             FFmpegKit.cancel()
             saveState(taskId, activeTitle, "cancelled", currentEpisode.toLong(), episodeCount.toLong(), "Cancelled", reason = 2)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_PREPARE) {
+            acquireDownloadWakeLock()
+            saveState(taskId, activeTitle, "running", 0, 0, "Preparing stream links · keep app open")
+            return START_STICKY
         }
         val payload = intent?.getStringExtra(EXTRA_PAYLOAD)
         if (payload.isNullOrBlank()) {
@@ -124,11 +131,7 @@ class NativeBatchDownloadService : Service() {
         try {
             handler.removeCallbacks(progressTicker)
             handler.post(progressTicker)
-            val power = getSystemService(POWER_SERVICE) as PowerManager
-            wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MovieFox:BatchDownload").apply {
-                setReferenceCounted(false)
-                acquire(6 * 60 * 60 * 1000L)
-            }
+            acquireDownloadWakeLock()
         } catch (e: Exception) {
             saveState(taskId, "MovieFox download", "failed", 0, 0, "Could not start foreground download: ${e.message}", reason = 1)
             stopSelf()
@@ -138,6 +141,15 @@ class NativeBatchDownloadService : Service() {
             runBatch(taskId, payload)
         }
         return START_REDELIVER_INTENT
+    }
+
+    private fun acquireDownloadWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        val power = getSystemService(POWER_SERVICE) as PowerManager
+        wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MovieFox:BatchDownload").apply {
+            setReferenceCounted(false)
+            acquire(6 * 60 * 60 * 1000L)
+        }
     }
 
     private fun runBatch(taskId: Long, payload: String) {
