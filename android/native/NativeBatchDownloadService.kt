@@ -102,6 +102,8 @@ class NativeBatchDownloadService : Service() {
         val pct = if (total > 0) completed * 100 / total else 0
         notificationManager.notify(NOTIFICATION_ID,
             notification(title, if (bytes > 0) "$phase · ${bytes / (1024 * 1024)} MB downloaded" else phase, pct, true))
+        handler.removeCallbacks(progressTicker)
+        handler.postDelayed(progressTicker, 1000)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -143,9 +145,11 @@ class NativeBatchDownloadService : Service() {
         activeTitle = root.optString("title", "MovieFox download")
         val commands = root.getJSONArray("commands")
         episodeCount = commands.length()
-        var completed = 0
+        val previous = getSharedPreferences(PREFS, MODE_PRIVATE).getString("task_$taskId", null)
+            ?.let { try { JSONObject(it).optInt("downloaded", 0) } catch (_: Exception) { 0 } } ?: 0
+        var completed = previous.coerceIn(0, episodeCount)
         try {
-            saveState(taskId, activeTitle, "running", 0, episodeCount.toLong(), "Preparing downloads")
+            saveState(taskId, activeTitle, "running", completed.toLong(), episodeCount.toLong(), "Preparing downloads")
             val concatPath = root.getString("concatPath")
             val outputPath = root.getString("outputPath")
             val fileName = root.getString("fileName")
