@@ -22,6 +22,7 @@ class NativeBatchDownloadService : Service() {
         const val ACTION_PREPARE = "com.moviefox.download.PREPARE_BATCH"
         const val ACTION_START = "com.moviefox.download.START_BATCH"
         const val ACTION_CANCEL = "com.moviefox.download.CANCEL_BATCH"
+        const val ACTION_FINISH = "com.moviefox.download.FINISH_BATCH"
         const val EXTRA_TASK_ID = "taskId"
         const val EXTRA_PAYLOAD = "payload"
         const val PREFS = "moviefox_background_downloads"
@@ -114,6 +115,13 @@ class NativeBatchDownloadService : Service() {
         if (intent?.action == ACTION_CANCEL) {
             FFmpegKit.cancel()
             saveState(taskId, activeTitle, "cancelled", currentEpisode.toLong(), episodeCount.toLong(), "Cancelled", reason = 2)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_FINISH) {
+            wakeLock?.let { if (it.isHeld) it.release() }
+            wakeLock = null
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
