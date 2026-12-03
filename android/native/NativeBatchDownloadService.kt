@@ -202,7 +202,26 @@ class NativeBatchDownloadService : Service() {
                 updateProgress(taskId, activeTitle, completed, episodeCount, "Downloading episode ${i + 1}/$episodeCount", output)
                 val session = FFmpegKit.executeWithArguments(args)
                 if (!ReturnCode.isSuccess(session.returnCode)) {
-                    throw IllegalStateException("Episode ${i + 1} failed: ${session.output ?: "FFmpeg error"}")
+                    // FFmpegKit's output may contain only the short console output.
+                    // Include the complete session log so the actual network/playlist/
+                    // muxer failure is visible in the app's download error.
+                    val fullLog = try {
+                        session.getAllLogsAsString(5000)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    val outputLog = try {
+                        session.output
+                    } catch (_: Exception) {
+                        null
+                    }
+                    val diagnostic = (fullLog?.takeIf { it.isNotBlank() }
+                        ?: outputLog?.takeIf { it.isNotBlank() }
+                        ?: "No FFmpeg diagnostic log was returned")
+                    val tail = diagnostic.takeLast(6000)
+                    throw IllegalStateException(
+                        "Episode ${i + 1} failed (return code: ${session.returnCode}): ${tail}"
+                    )
                 }
                 if (!output.exists() || output.length() == 0L) {
                     throw IllegalStateException("Episode ${i + 1} produced an empty file")
