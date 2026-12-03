@@ -54,8 +54,11 @@ jobs:
           class DownloadForegroundService : android.app.Service() {
               companion object {
                   private const val CHANNEL_ID = "moviefox_download_progress"
-                  private const val NOTIFICATION_ID = 7301
+                  private const val SUMMARY_ID = 7301
+                  private const val FIRST_TASK_ID = 7400
               }
+
+              private val activeTasks = linkedMapOf<Int, String>()
 
               override fun onCreate() {
                   super.onCreate()
@@ -67,20 +70,53 @@ jobs:
                   }
               }
 
-              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-                  val title = intent?.getStringExtra("title") ?: "MovieFox download"
-                  val progress = (intent?.getIntExtra("progress", 0) ?: 0).coerceIn(0, 100)
-                  val builder = if (android.os.Build.VERSION.SDK_INT >= 26)
-                      android.app.Notification.Builder(this, CHANNEL_ID)
+              private fun builder(): android.app.Notification.Builder =
+                  if (android.os.Build.VERSION.SDK_INT >= 26) android.app.Notification.Builder(this, CHANNEL_ID)
                   else android.app.Notification.Builder(this)
-                  val notification = builder
+
+              private fun updateSummary() {
+                  val summary = builder()
                       .setSmallIcon(android.R.drawable.stat_sys_download)
-                      .setContentTitle(title)
-                      .setContentText(if (progress > 0) "Merging episodes · $progress%" else "Download running in background")
-                      .setOngoing(true)
-                      .setProgress(100, progress, false)
+                      .setContentTitle("MovieFox · Background downloads")
+                      .setContentText("${activeTasks.size} task(s) running")
+                      .setOngoing(activeTasks.isNotEmpty())
+                      .setProgress(0, 0, true)
                       .build()
-                  startForeground(NOTIFICATION_ID, notification)
+                  if (activeTasks.isEmpty()) {
+                      if (android.os.Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE)
+                      else @Suppress("DEPRECATION") stopForeground(true)
+                      stopSelf()
+                  } else {
+                      startForeground(SUMMARY_ID, summary)
+                  }
+              }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  val taskId = intent?.getLongExtra("taskId", 0L)?.let { kotlin.math.abs(it % 100000000L).toInt() }
+                      ?: 0
+                  val notificationId = FIRST_TASK_ID + (taskId % 1000000)
+                  when (intent?.action) {
+                      "stop" -> {
+                          activeTasks.remove(notificationId)
+                          getSystemService(android.app.NotificationManager::class.java).cancel(notificationId)
+                      }
+                      else -> {
+                          val title = intent?.getStringExtra("title") ?: "MovieFox download"
+                          val phase = intent?.getStringExtra("phase") ?: "Downloading in background"
+                          val progress = (intent?.getIntExtra("progress", 0) ?: 0).coerceIn(0, 100)
+                          activeTasks[notificationId] = title
+                          val detail = builder()
+                              .setSmallIcon(android.R.drawable.stat_sys_download)
+                              .setContentTitle(title)
+                              .setContentText("$phase · $progress%")
+                              .setOngoing(true)
+                              .setOnlyAlertOnce(true)
+                              .setProgress(100, progress, false)
+                              .build()
+                          getSystemService(android.app.NotificationManager::class.java).notify(notificationId, detail)
+                      }
+                  }
+                  updateSummary()
                   return START_STICKY
               }
 
@@ -131,19 +167,22 @@ jobs:
                   MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.moviefox/download-foreground")
                       .setMethodCallHandler { call, result ->
                           when (call.method) {
-                              "start", "update" -> {
+                              "start", "update", "stop" -> {
                                   val args = call.arguments as? Map<*, *> ?: emptyMap<Any, Any>()
+                                  if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                                      checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                      requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 9022)
+                                  }
                                   val intent = Intent(this, DownloadForegroundService::class.java).apply {
+                                      action = call.method
+                                      putExtra("taskId", (args["taskId"] as? Number)?.toLong() ?: 0L)
                                       putExtra("title", args["title"]?.toString() ?: "MovieFox download")
+                                      putExtra("phase", args["phase"]?.toString() ?: "Downloading in background")
                                       putExtra("progress", (args["progress"] as? Number)?.toInt() ?: 0)
                                   }
                                   if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                                       startForegroundService(intent)
                                   } else startService(intent)
-                                  result.success(true)
-                              }
-                              "stop" -> {
-                                  stopService(Intent(this, DownloadForegroundService::class.java))
                                   result.success(true)
                               }
                               else -> result.notImplemented()
@@ -453,11 +492,11 @@ jobs:
           retention-days: 30
 
       - name: Publish APK to GitHub Release
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v0.1.{0}', github.run_number) }}
-          target_commitish: main
+          target_commitish: ${{ github.sha }}
           name: MovieFox Release ${{ github.ref_type == 'tag' && github.ref_name || format('v0.1.{0}', github.run_number) }}
           files: build/app/outputs/flutter-apk/app-release.apk
           generate_release_notes: true
