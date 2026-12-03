@@ -91,6 +91,7 @@ class DownloadService extends ChangeNotifier {
     await _writeRecord({'id': id, 'title': title, 'fileName': '', 'url': '',
       'status': 'running', 'downloaded': 0, 'total': total, 'localUri': null,
       'reason': 0, 'phase': 'Preparing'});
+    await _channel.invokeMethod<bool>('prepareBatch', {'taskId': id, 'title': title});
     return id;
   }
 
@@ -108,7 +109,10 @@ class DownloadService extends ChangeNotifier {
       if (localUri != null) 'localUri': localUri,
       if (fileName != null) 'fileName': fileName};
     await prefs.setString(_key, jsonEncode(list));
-    if (status == 'complete' || status == 'failed' || status == 'cancelled') {
+    if (status == 'failed' || status == 'cancelled') {
+      await _channel.invokeMethod<bool>('finishBatch', {'taskId': id});
+    }
+    if (status == 'complete') {
       await _foregroundChannel.invokeMethod<void>('stop', {'taskId': id});
     } else {
       final progress = total > 0 ? (completed * 100 / total).round().clamp(0, 100) : 0;
