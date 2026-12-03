@@ -65,6 +65,9 @@ class NativeExoPlayerController extends ChangeNotifier {
   StreamSubscription<dynamic>? _events;
   NativeVideoValue value = const NativeVideoValue();
   bool _disposed = false;
+  final Completer<void> _initialized = Completer<void>();
+
+  Future<void> initialize() => _initialized.future;
 
   static Future<NativeExoPlayerController> create({
     required String uri,
@@ -89,19 +92,23 @@ class NativeExoPlayerController extends ChangeNotifier {
     final m = Map<Object?, Object?>.from(raw);
     Duration d(int? ms) => Duration(milliseconds: ms ?? 0);
     final bufferedEnd = d(m['bufferedPosition'] as int?);
+    final initialized = m['initialized'] == true;
+    final error = m['error']?.toString();
     value = NativeVideoValue(
-      isInitialized: m['initialized'] == true,
+      isInitialized: initialized,
       isPlaying: m['isPlaying'] == true,
       isBuffering: m['isBuffering'] == true,
       isCompleted: m['isCompleted'] == true,
-      hasError: m['error'] != null,
-      errorDescription: m['error']?.toString(),
+      hasError: error != null,
+      errorDescription: error,
       duration: d(m['duration'] as int?),
       position: d(m['position'] as int?),
       buffered: bufferedEnd > Duration.zero ? [NativeDurationRange(Duration.zero, bufferedEnd)] : const [],
       size: Size((m['width'] as num?)?.toDouble() ?? 0, (m['height'] as num?)?.toDouble() ?? 0),
       volume: (m['volume'] as num?)?.toDouble() ?? 1.0,
     );
+    if (initialized && !_initialized.isCompleted) _initialized.complete();
+    if (error != null && !_initialized.isCompleted) _initialized.completeError(StateError(error));
     notifyListeners();
   }
 
