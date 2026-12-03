@@ -1,0 +1,202 @@
+package com.moviefox.moviefox
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Intent
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import org.json.JSONArray
+import org.json.JSONObject
+import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.ReturnCode
+import java.io.File
+import java.util.concurrent.Executors
+
+class NativeBatchDownloadService : Service() {
+    companion object {
+        const val ACTION_START = "com.moviefox.download.START_BATCH"
+        const val ACTION_CANCEL = "com.moviefox.download.CANCEL_BATCH"
+        const val EXTRA_TASK_ID = "taskId"
+        const val EXTRA_PAYLOAD = "payload"
+        const val PREFS = "moviefox_background_downloads"
+        const val CHANNEL_ID = "moviefox_native_batch_downloads"
+        const val NOTIFICATION_ID = 8621
+    }
+
+    private val executor = Executors.newSingleThreadExecutor()
+    private val notificationManager by lazy { getSystemService(NotificationManager::class.java) }
+    private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile private var activeOutput: File? = null
+    @Volatile private var activeTitle = "MovieFox download"
+    @Volatile private var currentEpisode = 0
+    @Volatile private var episodeCount = 0
+    @Volatile private var finished = false
+
+    override fun onCreate() {
+        super.onCreate()
+        if (Build.VERSION.SDK_INT >= 26) {
+            notificationManager.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "MovieFox downloads", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+    }
+
+    private fun notification(title: String, detail: String, progress: Int, ongoing: Boolean): Notification {
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL_ID)
+            else Notification.Builder(this)
+        return builder
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(title)
+            .setContentText(detail)
+            .setOnlyAlertOnce(true)
+            .setOngoing(ongoing)
+            .setProgress(100, progress.coerceIn(0, 100), false)
+            .build()
+    }
+
+    private fun saveState(taskId: Long, title: String, status: String, downloaded: Long,
+                          total: Long, phase: String, localUri: String? = null,
+                          fileName: String = "", reason: Int = 0) {
+        val row = JSONObject().apply {
+            put("id", taskId)
+            put("title", title)
+            put("fileName", fileName)
+            put("url", "")
+            put("status", status)
+            put("downloaded", downloaded.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            put("total", total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            put("phase", phase)
+            put("reason", reason)
+            put("isMusic", false)
+            if (localUri != null) put("localUri", localUri)
+        }
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("task_$taskId", row.toString()).apply()
+    }
+
+    private fun updateProgress(taskId: Long, title: String, completed: Int, total: Int,
+                               phase: String, output: File?) {
+        val bytes = output?.takeIf { it.exists() }?.length() ?: 0L
+        saveState(taskId, title, "running", completed.toLong(), total.toLong(),
+            if (bytes > 0) "$phase · ${bytes / (1024 * 1024)} MB downloaded" else phase)
+        val pct = if (total > 0) completed * 100 / total else 0
+        notificationManager.notify(NOTIFICATION_ID,
+            notification(title, if (bytes > 0) "$phase · ${bytes / (1024 * 1024)} MB" else phase, pct, true))
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val taskId = intent?.getLongExtra(EXTRA_TASK_ID, 0L) ?: 0L
+        if (intent?.action == ACTION_CANCEL) {
+            FFmpegKit.cancel()
+            saveState(taskId, activeTitle, "cancelled", currentEpisode.toLong(), episodeCount.toLong(), "Cancelled", reason = 2)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val payload = intent?.getStringExtra(EXTRA_PAYLOAD)
+        if (payload.isNullOrBlank()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        try {
+            startForeground(NOTIFICATION_ID, notification("MovieFox download", "Starting background download", 0, true))
+            val power = getSystemService(POWER_SERVICE) as PowerManager
+            wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MovieFox:BatchDownload").apply {
+                setReferenceCounted(false)
+                acquire(6 * 60 * 60 * 1000L)
+            }
+        } catch (e: Exception) {
+            saveState(taskId, "MovieFox download", "failed", 0, 0, "Could not start foreground download: ${e.message}", reason = 1)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        executor.execute {
+            runBatch(taskId, payload)
+        }
+        return START_REDELIVER_INTENT
+    }
+
+    private fun runBatch(taskId: Long, payload: String) {
+        val root = JSONObject(payload)
+        activeTitle = root.optString("title", "MovieFox download")
+        val commands = root.getJSONArray("commands")
+        episodeCount = commands.length()
+        var completed = 0
+        try {
+            saveState(taskId, activeTitle, "running", 0, episodeCount.toLong(), "Preparing downloads")
+            val concatPath = root.getString("concatPath")
+            val outputPath = root.getString("outputPath")
+            val fileName = root.getString("fileName")
+            val gallery = root.optBoolean("gallery", false)
+            for (i in 0 until commands.length()) {
+                val item = commands.getJSONObject(i)
+                val argsJson = item.getJSONArray("args")
+                val args = Array(argsJson.length()) { index -> argsJson.getString(index) }
+                val output = File(item.getString("outputPath"))
+                activeOutput = output
+                currentEpisode = i
+                updateProgress(taskId, activeTitle, completed, episodeCount, "Downloading episode ${i + 1}/$episodeCount", output)
+                if (!output.exists() || output.length() == 0L) {
+                    val session = FFmpegKit.executeWithArguments(args)
+                    if (!ReturnCode.isSuccess(session.returnCode)) {
+                        throw IllegalStateException("Episode ${i + 1} failed: ${session.output ?: "FFmpeg error"}")
+                    }
+                }
+                if (!output.exists() || output.length() == 0L) {
+                    throw IllegalStateException("Episode ${i + 1} produced an empty file")
+                }
+                completed = i + 1
+                updateProgress(taskId, activeTitle, completed, episodeCount, "Downloaded $completed/$episodeCount episodes", output)
+            }
+
+            val mergeArgs = arrayOf("-y", "-f", "concat", "-safe", "0", "-i", concatPath,
+                "-c", "copy", "-movflags", "+faststart", outputPath)
+            val merge = FFmpegKit.executeWithArguments(mergeArgs)
+            if (!ReturnCode.isSuccess(merge.returnCode)) {
+                throw IllegalStateException("Could not merge episodes: ${merge.output ?: "FFmpeg error"}")
+            }
+            val output = File(outputPath)
+            if (!output.exists() || output.length() == 0L) throw IllegalStateException("Merged output is empty")
+            if (gallery) saveToGallery(output, fileName)
+            val bytes = output.length()
+            saveState(taskId, activeTitle, "complete", bytes, bytes, "Completed", output.toURI().toString(), fileName)
+            notificationManager.notify(NOTIFICATION_ID,
+                notification(activeTitle, "Completed · ${bytes / (1024 * 1024)} MB", 100, false))
+        } catch (e: Exception) {
+            val cancelled = e.message?.contains("cancel", true) == true
+            saveState(taskId, activeTitle, if (cancelled) "cancelled" else "failed",
+                completed.toLong(), episodeCount.toLong(), e.message ?: "Download failed", reason = if (cancelled) 2 else 1)
+            notificationManager.notify(NOTIFICATION_ID,
+                notification(activeTitle, if (cancelled) "Download cancelled" else "Failed: ${e.message}", 0, false))
+        } finally {
+            activeOutput = null
+            wakeLock?.let { if (it.isHeld) it.release() }
+            wakeLock = null
+            stopForeground(STOP_FOREGROUND_DETACH)
+            stopSelf()
+        }
+    }
+
+    private fun saveToGallery(source: File, name: String) {
+        if (Build.VERSION.SDK_INT < 29) return
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_MOVIES + "/MovieFox")
+        }
+        val uri = contentResolver.insert(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("Could not create gallery file")
+        contentResolver.openOutputStream(uri)?.use { out -> source.inputStream().use { it.copyTo(out) } }
+            ?: throw IllegalStateException("Could not write gallery file")
+    }
+
+    override fun onDestroy() {
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}
