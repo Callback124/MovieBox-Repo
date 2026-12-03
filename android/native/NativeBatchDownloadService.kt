@@ -40,6 +40,8 @@ class NativeBatchDownloadService : Service() {
     @Volatile private var episodeCount = 0
     @Volatile private var activePhase = "Starting download"
     @Volatile private var activeCompleted = 0
+    @Volatile private var cancelRequested = false
+    @Volatile private var batchRunning = false
     private val handler = Handler(Looper.getMainLooper())
     private val progressTicker = object : Runnable {
         override fun run() {
@@ -114,10 +116,15 @@ class NativeBatchDownloadService : Service() {
         activeTitle = intent?.getStringExtra("title") ?: activeTitle
         startForeground(NOTIFICATION_ID, notification(activeTitle, "Preparing background download", 0, true))
         if (intent?.action == ACTION_CANCEL) {
+            cancelRequested = true
             FFmpegKit.cancel()
-            saveState(taskId, activeTitle, "cancelled", currentEpisode.toLong(), episodeCount.toLong(), "Cancelled", reason = 2)
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            if (!batchRunning) {
+                saveState(taskId, activeTitle, "cancelled", currentEpisode.toLong(), episodeCount.toLong(), "Cancelled", reason = 2)
+                wakeLock?.let { if (it.isHeld) it.release() }
+                wakeLock = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_FINISH) {
@@ -147,6 +154,8 @@ class NativeBatchDownloadService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        cancelRequested = false
+        batchRunning = true
         executor.execute {
             runBatch(taskId, payload)
         }
@@ -220,13 +229,14 @@ class NativeBatchDownloadService : Service() {
             notificationManager.notify(NOTIFICATION_ID,
                 notification(activeTitle, "Completed · ${bytes / (1024 * 1024)} MB", 100, false))
         } catch (e: Exception) {
-            val cancelled = e.message?.contains("cancel", true) == true
+            val cancelled = cancelRequested || e.message?.contains("cancel", true) == true
             saveState(taskId, activeTitle, if (cancelled) "cancelled" else "failed",
                 completed.toLong(), episodeCount.toLong(), e.message ?: "Download failed", reason = if (cancelled) 2 else 1)
             notificationManager.notify(NOTIFICATION_ID,
                 notification(activeTitle, if (cancelled) "Download cancelled" else "Failed: ${e.message}", 0, false))
         } finally {
             activeOutput = null
+            batchRunning = false
             handler.removeCallbacks(progressTicker)
             wakeLock?.let { if (it.isHeld) it.release() }
             wakeLock = null
