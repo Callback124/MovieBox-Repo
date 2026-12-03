@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.Surface
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -14,15 +15,10 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
-import io.flutter.plugin.common.StandardMessageCodec
-import io.flutter.plugin.platform.PlatformView
-import io.flutter.plugin.platform.PlatformViewFactory
 import java.util.concurrent.atomic.AtomicInteger
 
 class NativeExoPlayerPlugin private constructor(
@@ -31,9 +27,10 @@ class NativeExoPlayerPlugin private constructor(
 ) : MethodChannel.MethodCallHandler {
     companion object {
         private const val CHANNEL = "moviefox/native_exoplayer"
-        private const val VIEW = "moviefox/native_exoplayer_view"
         private val ids = AtomicInteger(1)
         private val players = mutableMapOf<Int, ExoPlayer>()
+        private val textureEntries = mutableMapOf<Int, io.flutter.view.TextureRegistry.SurfaceTextureEntry>()
+        private val surfaces = mutableMapOf<Int, Surface>()
         private val sinks = mutableMapOf<Int, EventChannel.EventSink>()
         private val handlers = mutableMapOf<Int, Handler>()
         private val runnables = mutableMapOf<Int, Runnable>()
@@ -41,7 +38,6 @@ class NativeExoPlayerPlugin private constructor(
         fun register(context: Context, engine: FlutterEngine) {
             val plugin = NativeExoPlayerPlugin(context, engine)
             MethodChannel(engine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler(plugin)
-            engine.platformViewsController.registry.registerViewFactory(VIEW, NativeExoPlayerViewFactory())
         }
         fun playerForView(id: Int): ExoPlayer = players[id] ?: error("Native ExoPlayer instance not found")
     }
@@ -66,15 +62,20 @@ class NativeExoPlayerPlugin private constructor(
                             .setExceedRendererCapabilitiesIfNecessary(true).build())
                     }
                     val renderers = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+                    val textureEntry = engine.renderer.createSurfaceTexture()
+                    val surface = Surface(textureEntry.surfaceTexture())
                     val player = ExoPlayer.Builder(context, renderers).setTrackSelector(selector)
                         .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dataSourceFactory))
                         .build()
                     player.repeatMode = Player.REPEAT_MODE_OFF
+                    player.setVideoSurface(surface)
                     players[playerId] = player
-                    attachEvents(playerId, player)
+                    textureEntries[playerId] = textureEntry
+                    surfaces[playerId] = surface
+                    attachEvents(playerId, player, textureEntry)
                     player.setMediaItem(MediaItem.fromUri(uri))
                     player.prepare()
-                    result.success(playerId)
+                    result.success(mapOf("playerId" to playerId, "textureId" to textureEntry.id()))
                 }
                 "play" -> { player(id).play(); result.success(null) }
                 "pause" -> { player(id).pause(); result.success(null) }
@@ -121,7 +122,7 @@ class NativeExoPlayerPlugin private constructor(
         return out
     }
 
-    private fun attachEvents(id: Int, player: ExoPlayer) {
+    private fun attachEvents(id: Int, player: ExoPlayer, textureEntry: io.flutter.view.TextureRegistry.SurfaceTextureEntry) {
         val eventChannel = EventChannel(engine.dartExecutor.binaryMessenger, "moviefox/native_exoplayer/events/$id")
         eventChannel.setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink) { sinks[id] = events; emit(id, player) }
@@ -142,7 +143,12 @@ class NativeExoPlayerPlugin private constructor(
             override fun onPlaybackStateChanged(playbackState: Int) = emit(id, player)
             override fun onIsPlayingChanged(isPlaying: Boolean) = emit(id, player)
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) = emit(id, player)
-            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) = emit(id, player)
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    textureEntry.surfaceTexture().setDefaultBufferSize(videoSize.width, videoSize.height)
+                }
+                emit(id, player)
+            }
             override fun onPlayerError(error: PlaybackException) = emit(id, player, error.message)
         })
     }
@@ -162,22 +168,7 @@ class NativeExoPlayerPlugin private constructor(
         handlers.remove(id)
         sinks.remove(id)
         players.remove(id)?.release()
+        surfaces.remove(id)?.release()
+        textureEntries.remove(id)?.release()
     }
-}
-
-private class NativeExoPlayerViewFactory : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
-    override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
-        val id = ((args as? Map<*, *>)?.get("playerId") as? Number)?.toInt() ?: error("Missing player id")
-        return NativeExoPlayerPlatformView(context, id)
-    }
-}
-
-private class NativeExoPlayerPlatformView(context: Context, playerId: Int) : PlatformView {
-    private val view = PlayerView(context).apply {
-        useController = false
-        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-        player = NativeExoPlayerPlugin.playerForView(playerId)
-    }
-    override fun getView() = view
-    override fun dispose() { view.player = null }
 }
