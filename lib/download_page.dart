@@ -308,7 +308,7 @@ class _DownloadPageState extends State<DownloadPage> {
           orElse: () => variants.first);
         final episodeFile = '${work.path}/episode_${i.toString().padLeft(4, '0')}.mp4';
         paths.add(episodeFile);
-        final headers = source.headers.entries.map((e) => '${e.key}: ${e.value}\\r\\n').join();
+        final headers = source.headers.entries.map((e) => '${e.key}: ${e.value}\r\n').join();
         final samePlaylist = source.url == master.url;
         final args = <String>[
           '-y', '-headers', headers, '-i', master.url!,
@@ -323,7 +323,7 @@ class _DownloadPageState extends State<DownloadPage> {
         commands.add({'args': args, 'outputPath': episodeFile});
       }
       await concat.writeAsString(paths.map((p) =>
-        "file '${p.replaceAll("'", "'\\\\''")}'\\n").join());
+        "file '${p.replaceAll("'", "'\\\\''")}'\n").join());
       await DownloadService.instance.startNativeBatch(
         taskId: taskId,
         title: '${_item.title} · ${sorted.length} episodes',
