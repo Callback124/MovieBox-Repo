@@ -2,8 +2,10 @@ name: Build MovieFox Android Release APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'fix/media3-kotlin-native', 'feature/direct-native-exoplayer']
     tags: ['v*']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -52,8 +54,11 @@ jobs:
           class DownloadForegroundService : android.app.Service() {
               companion object {
                   private const val CHANNEL_ID = "moviefox_download_progress"
-                  private const val NOTIFICATION_ID = 7301
+                  private const val SUMMARY_ID = 7301
+                  private const val FIRST_TASK_ID = 7400
               }
+
+              private val activeTasks = linkedMapOf<Int, String>()
 
               override fun onCreate() {
                   super.onCreate()
@@ -65,20 +70,53 @@ jobs:
                   }
               }
 
-              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-                  val title = intent?.getStringExtra("title") ?: "MovieFox download"
-                  val progress = (intent?.getIntExtra("progress", 0) ?: 0).coerceIn(0, 100)
-                  val builder = if (android.os.Build.VERSION.SDK_INT >= 26)
-                      android.app.Notification.Builder(this, CHANNEL_ID)
+              private fun builder(): android.app.Notification.Builder =
+                  if (android.os.Build.VERSION.SDK_INT >= 26) android.app.Notification.Builder(this, CHANNEL_ID)
                   else android.app.Notification.Builder(this)
-                  val notification = builder
+
+              private fun updateSummary() {
+                  val summary = builder()
                       .setSmallIcon(android.R.drawable.stat_sys_download)
-                      .setContentTitle(title)
-                      .setContentText(if (progress > 0) "Merging episodes · $progress%" else "Download running in background")
-                      .setOngoing(true)
-                      .setProgress(100, progress, false)
+                      .setContentTitle("MovieFox · Background downloads")
+                      .setContentText("${activeTasks.size} task(s) running")
+                      .setOngoing(activeTasks.isNotEmpty())
+                      .setProgress(0, 0, true)
                       .build()
-                  startForeground(NOTIFICATION_ID, notification)
+                  if (activeTasks.isEmpty()) {
+                      if (android.os.Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE)
+                      else @Suppress("DEPRECATION") stopForeground(true)
+                      stopSelf()
+                  } else {
+                      startForeground(SUMMARY_ID, summary)
+                  }
+              }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  val taskId = intent?.getLongExtra("taskId", 0L)?.let { kotlin.math.abs(it % 100000000L).toInt() }
+                      ?: 0
+                  val notificationId = FIRST_TASK_ID + (taskId % 1000000)
+                  when (intent?.action) {
+                      "stop" -> {
+                          activeTasks.remove(notificationId)
+                          getSystemService(android.app.NotificationManager::class.java).cancel(notificationId)
+                      }
+                      else -> {
+                          val title = intent?.getStringExtra("title") ?: "MovieFox download"
+                          val phase = intent?.getStringExtra("phase") ?: "Downloading in background"
+                          val progress = (intent?.getIntExtra("progress", 0) ?: 0).coerceIn(0, 100)
+                          activeTasks[notificationId] = title
+                          val detail = builder()
+                              .setSmallIcon(android.R.drawable.stat_sys_download)
+                              .setContentTitle(title)
+                              .setContentText("$phase · $progress%")
+                              .setOngoing(true)
+                              .setOnlyAlertOnce(true)
+                              .setProgress(100, progress, false)
+                              .build()
+                          getSystemService(android.app.NotificationManager::class.java).notify(notificationId, detail)
+                      }
+                  }
+                  updateSummary()
                   return START_STICKY
               }
 
@@ -90,6 +128,7 @@ jobs:
 
               override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
                   super.configureFlutterEngine(flutterEngine)
+                  NativeExoPlayerPlugin.register(this, flutterEngine)
                   MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.stratus/player")
                       .setMethodCallHandler { call, result ->
                           when (call.method) {
@@ -128,19 +167,22 @@ jobs:
                   MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.moviefox/download-foreground")
                       .setMethodCallHandler { call, result ->
                           when (call.method) {
-                              "start", "update" -> {
+                              "start", "update", "stop" -> {
                                   val args = call.arguments as? Map<*, *> ?: emptyMap<Any, Any>()
+                                  if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                                      checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                      requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 9022)
+                                  }
                                   val intent = Intent(this, DownloadForegroundService::class.java).apply {
+                                      action = call.method
+                                      putExtra("taskId", (args["taskId"] as? Number)?.toLong() ?: 0L)
                                       putExtra("title", args["title"]?.toString() ?: "MovieFox download")
+                                      putExtra("phase", args["phase"]?.toString() ?: "Downloading in background")
                                       putExtra("progress", (args["progress"] as? Number)?.toInt() ?: 0)
                                   }
                                   if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                                       startForegroundService(intent)
                                   } else startService(intent)
-                                  result.success(true)
-                              }
-                              "stop" -> {
-                                  stopService(Intent(this, DownloadForegroundService::class.java))
                                   result.success(true)
                               }
                               else -> result.notImplemented()
@@ -150,6 +192,81 @@ jobs:
                       .setMethodCallHandler { call, result ->
                           val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
                           when (call.method) {
+                              "prepareBatch" -> try {
+                                  if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                                      checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                      requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 9024)
+                                  }
+                                  val args = call.arguments as Map<*, *>
+                                  val taskId = (args["taskId"] as Number).toLong()
+                                  val intent = Intent(this, NativeBatchDownloadService::class.java).apply {
+                                      action = NativeBatchDownloadService.ACTION_PREPARE
+                                      putExtra(NativeBatchDownloadService.EXTRA_TASK_ID, taskId)
+                                      putExtra("title", args["title"]?.toString() ?: "MovieFox download")
+                                      putExtra(NativeBatchDownloadService.EXTRA_TOTAL, (args["total"] as? Number)?.toInt() ?: 0)
+                                  }
+                                  if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) startForegroundService(intent)
+                                  else startService(intent)
+                                  result.success(true)
+                              } catch (e: Exception) { result.error("BATCH_PREPARE_FAILED", e.message, null) }
+                              "finishBatch" -> {
+                                  val args = call.arguments as? Map<*, *> ?: emptyMap<Any, Any>()
+                                  val intent = Intent(this, NativeBatchDownloadService::class.java).apply {
+                                      action = NativeBatchDownloadService.ACTION_FINISH
+                                      putExtra(NativeBatchDownloadService.EXTRA_TASK_ID, (args["taskId"] as? Number)?.toLong() ?: 0L)
+                                  }
+                                  if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) startForegroundService(intent)
+                                  else startService(intent)
+                                  result.success(true)
+                              }
+                              "startBatch" -> try {
+                                  if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                                      checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                      requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 9023)
+                                  }
+                                  val args = call.arguments as Map<*, *>
+                                  val taskId = (args["taskId"] as Number).toLong()
+                                  val intent = Intent(this, NativeBatchDownloadService::class.java).apply {
+                                      action = NativeBatchDownloadService.ACTION_START
+                                      putExtra(NativeBatchDownloadService.EXTRA_TASK_ID, taskId)
+                                      putExtra(NativeBatchDownloadService.EXTRA_PAYLOAD, args["payload"].toString())
+                                  }
+                                  if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) startForegroundService(intent)
+                                  else startService(intent)
+                                  result.success(true)
+                              } catch (e: Exception) { result.error("BATCH_START_FAILED", e.message, null) }
+                              "cancelBatch" -> {
+                                  val args = call.arguments as? Map<*, *> ?: emptyMap<Any, Any>()
+                                  val intent = Intent(this, NativeBatchDownloadService::class.java).apply {
+                                      action = NativeBatchDownloadService.ACTION_CANCEL
+                                      putExtra(NativeBatchDownloadService.EXTRA_TASK_ID, (args["taskId"] as? Number)?.toLong() ?: 0L)
+                                  }
+                                  if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) startForegroundService(intent)
+                                  else startService(intent)
+                                  result.success(true)
+                              }
+                              "queryMergeTasks" -> try {
+                                  val rows = getSharedPreferences(NativeBatchDownloadService.PREFS, MODE_PRIVATE).all.values
+                                      .filterIsInstance<String>().mapNotNull { raw ->
+                                          try {
+                                              val json = org.json.JSONObject(raw)
+                                              val row = mutableMapOf<String, Any?>()
+                                              val keys = json.keys()
+                                              while (keys.hasNext()) {
+                                                  val key = keys.next()
+                                                  val value = json.get(key)
+                                                  row[key] = if (value == org.json.JSONObject.NULL) null else value
+                                              }
+                                              row
+                                          } catch (_: Exception) { null }
+                                      }
+                                  result.success(rows)
+                              } catch (e: Exception) { result.error("BATCH_QUERY_FAILED", e.message, null) }
+                              "removeMergeTask" -> {
+                                  val id = ((call.arguments as? Map<*, *>)?.get("taskId") as? Number)?.toLong()
+                                  if (id != null) getSharedPreferences(NativeBatchDownloadService.PREFS, MODE_PRIVATE).edit().remove("task_$id").apply()
+                                  result.success(true)
+                              }
                               "enqueue" -> try {
                                   if (android.os.Build.VERSION.SDK_INT >= 33 &&
                                       checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -232,7 +349,9 @@ jobs:
               }
           }
           EOF
-          echo "Configured MainActivity for audio_service FlutterEngine"
+          cp android/native/NativeExoPlayerPlugin.kt android/app/src/main/kotlin/com/moviefox/moviefox/NativeExoPlayerPlugin.kt
+          cp android/native/NativeBatchDownloadService.kt android/app/src/main/kotlin/com/moviefox/moviefox/NativeBatchDownloadService.kt
+          echo "Configured MainActivity and registered direct native Media3 ExoPlayer"
 
       - name: Declare Android audio playback service
         run: |
@@ -255,6 +374,11 @@ jobs:
                   android:name="com.moviefox.moviefox.DownloadForegroundService"
                   android:foregroundServiceType="dataSync"
                   android:exported="false" />
+              <service
+                  android:name="com.moviefox.moviefox.NativeBatchDownloadService"
+                  android:foregroundServiceType="dataSync"
+                  android:exported="false"
+                  android:stopWithTask="false" />
               <service
                   android:name="com.ryanheise.audioservice.AudioService"
                   android:foregroundServiceType="mediaPlayback"
@@ -336,12 +460,12 @@ jobs:
           content = path.read_text()
           item = '        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>'
           for style in ('LaunchTheme', 'NormalTheme'):
-              pattern = rf'(<style name="{style}"[^>]*>)(.*?)(</style>)'
+              pattern = rf'<style name="{style}"[^>]*>(.*?)</style>'
               match = re.search(pattern, content, re.S)
               if not match:
                   raise SystemExit(f'Missing {style} in styles.xml')
-              if 'windowLayoutInDisplayCutoutMode' not in match.group(2):
-                  content = content[:match.start()] + match.group(1) + match.group(2) + '\n' + item + '\n' + match.group(3) + content[match.end():]
+              if 'windowLayoutInDisplayCutoutMode' not in match.group(1):
+                  content = content[:match.start(1)] + match.group(1) + '\n' + item + '\n' + content[match.end(1):]
           path.write_text(content)
           print('Enabled short-edge display cutout layout for fullscreen playback')
           PY
@@ -351,55 +475,6 @@ jobs:
 
       - name: Generate Android launcher icons
         run: dart run flutter_launcher_icons
-
-      - name: Enable high-resolution ExoPlayer playback and decoder fallback
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          root = Path.home() / '.pub-cache' / 'hosted' / 'pub.dev'
-          candidates = list(root.glob('video_player_android-*/android/src/main/java/**/*.java'))
-          patched = 0
-          for path in candidates:
-              source = path.read_text()
-              if 'androidx.media3.exoplayer.ExoPlayer' not in source or 'new ExoPlayer.Builder(context)' not in source:
-                  continue
-              if 'import androidx.media3.exoplayer.DefaultRenderersFactory;' not in source:
-                  source = source.replace(
-                      'import androidx.media3.exoplayer.ExoPlayer;',
-                      'import androidx.media3.exoplayer.ExoPlayer;' + chr(10) +
-                      'import androidx.media3.exoplayer.DefaultRenderersFactory;' + chr(10) +
-                      'import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;'
-                  )
-              helper = '''
-              private static DefaultTrackSelector createUnrestrictedTrackSelector(Context context) {
-                  DefaultTrackSelector selector = new DefaultTrackSelector(context);
-                  selector.setParameters(selector.buildUponParameters()
-                      .clearVideoSizeConstraints()
-                      .setMaxVideoSize(Integer.MAX_VALUE, Integer.MAX_VALUE)
-                      .setExceedVideoConstraintsIfNecessary(true)
-                      .setExceedRendererCapabilitiesIfNecessary(true));
-                  return selector;
-              }
-              '''
-              if 'createUnrestrictedTrackSelector' not in source:
-                  match = re.search(r'(^[ \t]*(?:public[ \t]+)?(?:final[ \t]+)?class[ \t]+\w+[^{]*\{)', source, re.M)
-                  if not match:
-                      raise SystemExit(f'Could not find Java class declaration in {path}')
-                  source = source[:match.end()] + helper + source[match.end():]
-              source = source.replace(
-                  'new ExoPlayer.Builder(context)',
-                  'new ExoPlayer.Builder(context, new DefaultRenderersFactory(context)'
-                  '.setEnableDecoderFallback(true)'
-                  '.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER))'
-                  '.setTrackSelector(createUnrestrictedTrackSelector(context))'
-              )
-              path.write_text(source)
-              patched += 1
-          if patched == 0:
-              raise SystemExit('Could not safely patch video_player_android ExoPlayer builder')
-          print(f'Enabled decoder fallback and unrestricted video sizes in {patched} Android player source file(s)')
-          PY
 
       - name: Pin Google AndroidX Media3 ExoPlayer stable 1.11.1
         run: |
@@ -423,9 +498,54 @@ jobs:
               implementation("androidx.media3:media3-exoplayer:1.11.1")
               implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
               implementation("androidx.media3:media3-exoplayer-dash:1.11.1")
+              implementation("androidx.media3:media3-ui:1.11.1")
+              // Expose FFmpegKit classes to the app-level native foreground download service.
+              implementation("com.antonkarpenko:ffmpeg-kit-https:2.2.3")
           }
           EOF
-          ./gradlew -p android :app:dependencyInsight --dependency androidx.media3:media3-exoplayer --configuration releaseRuntimeClasspath
+
+      - name: Force Android plugin compile SDK to API 36 for Media3
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          root = Path.home() / '.pub-cache' / 'hosted' / 'pub.dev'
+          packages = list(root.glob('just_audio-*'))
+          if not packages:
+              raise SystemExit('Could not find just_audio package in pub cache')
+
+          patched_files = []
+          for package in packages:
+              android_dir = package / 'android'
+              for gradle_file in [*android_dir.glob('build.gradle'), *android_dir.glob('build.gradle.kts')]:
+                  source = gradle_file.read_text()
+                  lines = source.splitlines()
+                  updated_lines = []
+                  found = 0
+                  for line in lines:
+                      if re.match(r'^\s*compileSdk(?:Version)?\b', line):
+                          indent = line[:len(line) - len(line.lstrip())]
+                          declaration = 'compileSdk = 36' if gradle_file.suffix == '.kts' else 'compileSdkVersion 36'
+                          updated_lines.append(indent + declaration)
+                          found += 1
+                      else:
+                          updated_lines.append(line)
+                  if found:
+                      gradle_file.write_text('\n'.join(updated_lines) + '\n')
+                      patched_files.append((str(gradle_file), found))
+
+          if not patched_files:
+              raise SystemExit('No compileSdk declaration found in just_audio Android Gradle file')
+
+          for filename, _ in patched_files:
+              source = Path(filename).read_text()
+              expected = r'^\s*compileSdk\s*=\s*36\s*$' if filename.endswith('.kts') else r'^\s*compileSdkVersion\s+36\s*$'
+              if not re.search(expected, source, re.M):
+                  raise SystemExit(f'just_audio compileSdk API 36 verification failed: {filename}')
+
+          print('Set just_audio Android compile SDK to API 36: ' + ', '.join(Path(p).name for p, _ in patched_files))
+          PY
 
       - name: Disable broken transitive Android lint task
         run: |
@@ -455,11 +575,11 @@ jobs:
           retention-days: 30
 
       - name: Publish APK to GitHub Release
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v0.1.{0}', github.run_number) }}
-          target_commitish: main
+          target_commitish: ${{ github.sha }}
           name: MovieFox Release ${{ github.ref_type == 'tag' && github.ref_name || format('v0.1.{0}', github.run_number) }}
           files: build/app/outputs/flutter-apk/app-release.apk
           generate_release_notes: true

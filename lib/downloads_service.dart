@@ -91,7 +91,7 @@ class DownloadService extends ChangeNotifier {
     await _writeRecord({'id': id, 'title': title, 'fileName': '', 'url': '',
       'status': 'running', 'downloaded': 0, 'total': total, 'localUri': null,
       'reason': 0, 'phase': 'Preparing'});
-    await _foregroundChannel.invokeMethod<void>('start', {'title': title, 'progress': 0});
+    await _channel.invokeMethod<bool>('prepareBatch', {'taskId': id, 'title': title, 'total': total});
     return id;
   }
 
@@ -109,13 +109,25 @@ class DownloadService extends ChangeNotifier {
       if (localUri != null) 'localUri': localUri,
       if (fileName != null) 'fileName': fileName};
     await prefs.setString(_key, jsonEncode(list));
-    if (status == 'complete' || status == 'failed' || status == 'cancelled') {
-      await _foregroundChannel.invokeMethod<void>('stop');
+    if (status == 'failed' || status == 'cancelled') {
+      await _channel.invokeMethod<bool>('finishBatch', {'taskId': id});
+    }
+    if (status == 'complete') {
+      await _foregroundChannel.invokeMethod<void>('stop', {'taskId': id});
     } else {
       final progress = total > 0 ? (completed * 100 / total).round().clamp(0, 100) : 0;
-      await _foregroundChannel.invokeMethod<void>('update', {'title': list[index]['title'] ?? 'MovieFox download', 'progress': progress});
+      await _foregroundChannel.invokeMethod<void>('update', {'taskId': id, 'title': list[index]['title'] ?? 'MovieFox download', 'progress': progress, 'phase': phase, 'completed': completed, 'total': total});
     }
     await refresh();
+  }
+
+  Future<void> startNativeBatch({required int taskId, required String title, required Map<String, dynamic> payload}) async {
+    await _channel.invokeMethod<bool>('startBatch', {'taskId': taskId, 'payload': jsonEncode(payload)});
+    await refresh();
+  }
+
+  Future<void> cancelNativeBatch(int taskId) async {
+    await _channel.invokeMethod<bool>('cancelBatch', {'taskId': taskId});
   }
 
   Future<void> _writeRecord(Map<String, dynamic> entry) async {
@@ -160,7 +172,14 @@ class DownloadService extends ChangeNotifier {
     try {
       final ids = saved.map((e) => (e['id'] as num).toInt()).where((id) => id > 0).toList();
       final live = ids.isEmpty ? <dynamic>[] : await _channel.invokeListMethod<dynamic>('queryAll', {'ids': ids}) ?? [];
+      final mergeLive = await _channel.invokeListMethod<dynamic>('queryMergeTasks') ?? [];
       final byId = {for (final v in live.whereType<Map>()) (v['id'] as num).toInt(): v};
+      for (final v in mergeLive.whereType<Map>()) {
+        final row = Map<String, dynamic>.from(v);
+        final id = (row['id'] as num).toInt();
+        final index = saved.indexWhere((e) => (e['id'] as num).toInt() == id);
+        if (index >= 0) { saved[index] = {...saved[index], ...row}; } else { saved.add(row); }
+      }
       records = saved.map((m) {
         final id = (m['id'] as num).toInt();
         final state = byId[id];
@@ -237,6 +256,7 @@ class DownloadService extends ChangeNotifier {
 
   Future<void> cancel(int id) async {
     if (id > 0) await _channel.invokeMethod<bool>('cancel', {'id': id});
+    if (id < 0) await cancelNativeBatch(id);
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_key);
     if (raw != null) {
@@ -256,6 +276,7 @@ class DownloadService extends ChangeNotifier {
 
   Future<void> forget(int id) async {
     if (id > 0) await _channel.invokeMethod<bool>('remove', {'id': id});
+    if (id < 0) await _channel.invokeMethod<bool>('removeMergeTask', {'taskId': id});
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_key);
     final list = raw == null ? <Map<String, dynamic>>[] :
